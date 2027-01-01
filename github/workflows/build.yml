@@ -1,0 +1,271 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/mahmoud/desk
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.mahmoud.desk'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.mahmoud.desk'
+                  minSdk 26
+                  targetSdk 35
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+              <application android:label="Infinix Desk" android:resizeableActivity="true">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:screenOrientation="sensorLandscape"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/mahmoud/desk/MainActivity.java <<'EOF'
+          package com.mahmoud.desk;
+
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.*;
+          import android.graphics.*;
+          import android.graphics.drawable.*;
+          import android.os.Bundle;
+          import android.text.*;
+          import android.view.*;
+          import android.widget.*;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              private final List<ResolveInfo> all = new ArrayList<>(), shown = new ArrayList<>();
+              private LinearLayout menu, pinned;
+              private BaseAdapter adapter;
+              private SharedPreferences prefs;
+              private int windows = 0;
+              private String query = "";
+              private EditText search;
+
+              private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("desk", MODE_PRIVATE);
+                  PackageManager pm = getPackageManager();
+                  FrameLayout root = new FrameLayout(this);
+                  root.setFitsSystemWindows(true);
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          new int[]{0xff0f2027, 0xff2c5364}));
+
+                  menu = new LinearLayout(this);
+                  menu.setOrientation(LinearLayout.VERTICAL);
+                  menu.setBackgroundColor(0xee1b1b1f);
+                  menu.setVisibility(View.GONE);
+                  menu.setClickable(true);
+                  root.setOnClickListener(v -> showMenu(false));
+                  search = new EditText(this);
+                  search.setHint("ابحث عن تطبيق");
+                  search.setSingleLine();
+                  search.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+                  menu.addView(search);
+                  GridView grid = new GridView(this);
+                  grid.setNumColumns(5);
+                  adapter = new BaseAdapter() {
+                      public int getCount() { return shown.size(); }
+                      public Object getItem(int i) { return shown.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View old, ViewGroup parent) {
+                          TextView t = old != null ? (TextView) old : new TextView(MainActivity.this);
+                          Drawable icon = shown.get(i).loadIcon(pm);
+                          icon.setBounds(0, 0, dp(44), dp(44));
+                          t.setCompoundDrawables(null, icon, null, null);
+                          t.setText(shown.get(i).loadLabel(pm));
+                          t.setTextColor(Color.WHITE);
+                          t.setGravity(Gravity.CENTER);
+                          t.setSingleLine();
+                          t.setEllipsize(TextUtils.TruncateAt.END);
+                          t.setPadding(dp(4), dp(8), dp(4), dp(8));
+                          ActivityInfo app = shown.get(i).activityInfo;
+                          t.setOnClickListener(x -> open(app));
+                          t.setOnLongClickListener(x -> { togglePin(app.packageName); return true; });
+                          t.setOnContextClickListener(x -> { togglePin(app.packageName); return true; });
+                          t.setBackgroundResource(android.R.drawable.list_selector_background);
+                          return t;
+                      }
+                  };
+                  grid.setAdapter(adapter);
+                  menu.addView(grid);
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+                      public void afterTextChanged(Editable e) {}
+                      public void onTextChanged(CharSequence s, int a, int b, int c) {
+                          query = s.toString();
+                        filter();
+                    }
+                  });
+                  FrameLayout.LayoutParams mp = new FrameLayout.LayoutParams(dp(460), -1, Gravity.BOTTOM | Gravity.LEFT);
+                  mp.bottomMargin = dp(52);
+                  root.addView(menu, mp);
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+                  bar.setBackgroundColor(0xdd000000);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  Button start = new Button(this);
+                  start.setText("⊞ ابدأ");
+                  start.setOnClickListener(v -> showMenu(menu.getVisibility() != View.VISIBLE));
+                  bar.addView(start);
+                  pinned = new LinearLayout(this);
+                  HorizontalScrollView scroll = new HorizontalScrollView(this);
+                  scroll.addView(pinned, new FrameLayout.LayoutParams(-2, -1));
+                  bar.addView(scroll, new LinearLayout.LayoutParams(0, -1, 1));
+                  TextClock clock = new TextClock(this);
+                  clock.setTextColor(Color.WHITE);
+                  clock.setPadding(dp(12), 0, dp(16), 0);
+                  bar.addView(clock);
+                  root.addView(bar, new FrameLayout.LayoutParams(-1, dp(52), Gravity.BOTTOM));
+
+                  setContentView(root);
+              }
+
+              @Override protected void onResume() {
+                  super.onResume();
+                  PackageManager pm = getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  all.clear();
+                  for (ResolveInfo r : pm.queryIntentActivities(q, 0))
+                      if (!r.activityInfo.packageName.equals(getPackageName())) all.add(r);
+                  all.sort((a, b) -> a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString()));
+                  filter();
+                  drawPinned();
+                  updateKeyboard(getResources().getConfiguration());
+              }
+
+              private void filter() {
+                  String key = query.toLowerCase();
+                  shown.clear();
+                  for (ResolveInfo r : all)
+                      if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(key)) shown.add(r);
+                  adapter.notifyDataSetChanged();
+              }
+
+              @Override public void onBackPressed() {
+                  if (menu.getVisibility() == View.VISIBLE) showMenu(false);
+                  else super.onBackPressed();
+              }
+
+              private void showMenu(boolean show) {
+                  menu.setVisibility(show ? View.VISIBLE : View.GONE);
+                  if (show) search.requestFocus();
+                  else {
+                      search.setText("");
+                      ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                              .hideSoftInputFromWindow(search.getWindowToken(), 0);
+                  }
+              }
+
+              // no on-screen keyboard while a physical one is connected
+              private void updateKeyboard(android.content.res.Configuration c) {
+                  search.setShowSoftInputOnFocus(c.keyboard != android.content.res.Configuration.KEYBOARD_QWERTY);
+              }
+
+              @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+                  super.onConfigurationChanged(c);
+                  updateKeyboard(c);
+              }
+
+              @Override public boolean dispatchKeyEvent(KeyEvent e) {
+                  if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                      boolean open = menu.getVisibility() == View.VISIBLE;
+                      if (e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && open) {
+                          showMenu(false);
+                          return true;
+                      }
+                      if (e.getKeyCode() == KeyEvent.KEYCODE_ENTER && open && search.hasFocus() && !shown.isEmpty()) {
+                          open(shown.get(0).activityInfo);
+                          return true;
+                      }
+                      if (!open && e.isPrintingKey() && !e.isCtrlPressed() && !e.isMetaPressed()) showMenu(true);
+                  }
+                  return super.dispatchKeyEvent(e);
+              }
+
+              private void open(ActivityInfo app) {
+                  showMenu(false);
+                  Intent i = new Intent(Intent.ACTION_MAIN)
+                          .addCategory(Intent.CATEGORY_LAUNCHER)
+                          .setClassName(app.packageName, app.name)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  int w = getResources().getDisplayMetrics().widthPixels;
+                  int h = getResources().getDisplayMetrics().heightPixels;
+                  int step = dp(30) * (windows++ % 5);
+                  ActivityOptions o = ActivityOptions.makeBasic();
+                  o.setLaunchBounds(new Rect(w / 5 + step, step, w * 7 / 10 + step, h - dp(80)));
+                  try { startActivity(i, o.toBundle()); }
+                  catch (Exception e) { Toast.makeText(this, "تعذر فتح التطبيق", Toast.LENGTH_SHORT).show(); }
+              }
+
+              private void togglePin(String pkg) {
+                  Set<String> set = new HashSet<>(prefs.getStringSet("pins", new HashSet<>()));
+                  if (!set.remove(pkg)) set.add(pkg);
+                  prefs.edit().putStringSet("pins", set).apply();
+                  drawPinned();
+              }
+
+              private void drawPinned() {
+                  pinned.removeAllViews();
+                  Set<String> set = prefs.getStringSet("pins", new HashSet<>());
+                  for (ResolveInfo r : all) {
+                      if (!set.contains(r.activityInfo.packageName)) continue;
+                      ImageView v = new ImageView(this);
+                      v.setImageDrawable(r.loadIcon(getPackageManager()));
+                      v.setPadding(dp(6), dp(8), dp(6), dp(8));
+                      v.setOnClickListener(x -> open(r.activityInfo));
+                      v.setOnContextClickListener(x -> { togglePin(r.activityInfo.packageName); return true; });
+                      v.setOnLongClickListener(x -> { togglePin(r.activityInfo.packageName); return true; });
+                      pinned.addView(v, new LinearLayout.LayoutParams(dp(48), -1));
+                  }
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: InfinixDesk
+          path: app/build/outputs/apk/debug/app-debug.apk
